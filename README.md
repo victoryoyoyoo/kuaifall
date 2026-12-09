@@ -70,7 +70,7 @@ Controls follow current mainstream conventions:
 | `B` | Music on/off |
 | `1` to `4` | Switch mode (before a game or while paused) |
 
-On phones and tablets you play with gestures right on the board: swipe left or right to move, tap to rotate, flick down to hard drop, drag down slowly to soft drop, and flick up to hold. A row of keys below offers FEVER, Hold and Drop. Prefer buttons? Tap "改用按鈕" (use buttons) to switch to classic on-screen buttons, and "改用手勢" to switch back; your choice is remembered. The "Mode" button at the top opens the mode menu at any time and pauses a running game first. The game also pauses itself when you switch tabs.
+On phones and tablets you play with gestures right on the board: swipe left or right to move, tap to rotate, flick down to hard drop, drag down slowly to soft drop, and flick up to hold. A row of keys below offers FEVER, Hold and Drop. Prefer buttons? Tap "改用按鈕" (use buttons) to switch to classic on-screen buttons, and "改用手勢" to switch back; your choice is remembered. The "Mode" button at the top opens the mode menu at any time and pauses a running game first. The game also pauses itself when you switch tabs. Closed the tab by accident? Open the page again in the same browser and your game is waiting, paused right where you left it.
 
 ## Look and sound
 

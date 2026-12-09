@@ -156,6 +156,8 @@
     prism: { name: "稜鏡", hint: "這一行消掉時，同顏色的方塊全部消失", tone: "tspin" }
   };
 
+  const SAVE_OWNER = Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+
   function runeFor(seed, index) {
     if (index < 3) return null;
     const rng = mulberry32((seed ^ Math.imul(index + 1, 0x9e3779b1)) >>> 0);
@@ -871,7 +873,7 @@
       return cells;
     }
 
-    setMode(mode, force) {
+    setMode(mode, force, keepSave) {
       if (!MODES.includes(mode)) return;
       if (mode === this.mode) return;
       const active = this.status === "playing" || this.status === "paused" || this.status === "countdown";
@@ -881,7 +883,7 @@
         this.emit("challengeExit");
       }
       this.mode = mode;
-      this.clearSave();
+      if (!keepSave) this.clearSave(true);
       this.resumed = false;
       safeStorageSet(STORAGE.mode, mode);
       this.dailyDate = dailyKey();
@@ -891,7 +893,7 @@
     }
 
     start() {
-      this.clearSave();
+      this.clearSave(true);
       this.resumed = false;
       this.dailyDate = dailyKey();
       this.loadBest();
@@ -922,10 +924,21 @@
       }
     }
 
-    clearSave() {
+    clearSave(force) {
       try {
+        if (!force) {
+          const raw = window.localStorage.getItem(STORAGE.save);
+          if (raw) {
+            const owner = JSON.parse(raw).owner;
+            if (owner && owner !== SAVE_OWNER) return;
+          }
+        }
         window.localStorage.removeItem(STORAGE.save);
-      } catch (_err) {}
+      } catch (_err) {
+        try {
+          window.localStorage.removeItem(STORAGE.save);
+        } catch (_err2) {}
+      }
     }
 
     saveProgress() {
@@ -934,6 +947,7 @@
       const c = this.current;
       const data = {
         v: 1,
+        owner: SAVE_OWNER,
         at: Date.now(),
         mode: this.mode,
         seed: this.seed,
@@ -943,6 +957,7 @@
         runes: this.runes,
         bag: { refills: this.bag.refills, queue: this.bag.queue },
         current: { type: c.type, matrix: c.matrix, rot: c.rot, x: c.x, y: c.y },
+        lastMoveWasRotation: this.lastMoveWasRotation,
         drawIndex: this.drawIndex,
         holdType: this.holdType,
         holdRune: this.holdRune,
@@ -964,68 +979,93 @@
     }
 
     restoreProgress() {
+      const prev = { mode: this.mode, challenge: this.challenge, dailyDate: this.dailyDate };
+      try {
+        if (this.applySave()) {
+          this.saveProgress();
+          return true;
+        }
+      } catch (_err) {}
+      this.clearSave(true);
+      this.mode = prev.mode;
+      this.challenge = prev.challenge;
+      this.dailyDate = prev.dailyDate;
+      safeStorageSet(STORAGE.mode, prev.mode);
+      this.loadBest();
+      this.bag.reset(randomSeed());
+      this.resetState("idle");
+      this.resumed = false;
+      return false;
+    }
+
+    applySave() {
       let data = null;
       try {
         data = JSON.parse(safeStorageGet(STORAGE.save, "null"));
       } catch (_err) {
         data = null;
       }
-      if (!data || data.v !== 1 || !MODES.includes(data.mode)) {
-        if (data) this.clearSave();
-        return false;
-      }
+      if (data === null) return false;
+      if (data.v !== 1 || !MODES.includes(data.mode)) return false;
       const rows = this.totalRows;
+      const isInt = (v, lo, hi) => Number.isInteger(v) && v >= lo && v <= hi;
+      const runeOk = (v) => v === null || Object.prototype.hasOwnProperty.call(RUNES, v);
       const cellOk = (v) => v === null || PIECE_TYPES.includes(v) || v === "X";
       const gridOk = (g, ok) => Array.isArray(g) && g.length === rows &&
         g.every((row) => Array.isArray(row) && row.length === CONFIG.COLS && row.every(ok));
       const c = data.current;
-      const valid = gridOk(data.board, cellOk) &&
-        gridOk(data.runes, (v) => v === null || typeof v === "string") &&
-        c && PIECE_TYPES.includes(c.type) && Array.isArray(c.matrix) &&
-        Number.isInteger(c.x) && Number.isInteger(c.y) &&
-        data.bag && Array.isArray(data.bag.queue) && data.bag.queue.every((t) => PIECE_TYPES.includes(t)) &&
-        Number.isInteger(data.bag.refills) && data.bag.refills > 0 && data.bag.refills < 100000 &&
-        Number.isFinite(data.score) && Number.isFinite(data.elapsedMs) &&
-        (data.holdType === null || PIECE_TYPES.includes(data.holdType)) &&
-        Date.now() - (data.at || 0) < 7 * 24 * 3600 * 1000 &&
+      const shapeOk = c && PIECE_TYPES.includes(c.type) && Array.isArray(c.matrix) &&
+        c.matrix.length === SHAPES[c.type].length &&
+        c.matrix.every((row) => Array.isArray(row) && row.length === SHAPES[c.type][0].length &&
+          row.every((v) => v === 0 || v === 1 || (typeof v === "string" && runeOk(v)))) &&
+        isInt(c.x, -4, CONFIG.COLS + 4) && isInt(c.y, -4, rows + 4) && isInt(c.rot, 0, 3);
+      const ch = data.challenge;
+      const challengeOk = ch === null || ch === undefined ||
+        (ch && isInt(ch.seed, 0, 0xffffffff) && ch.mode === data.mode &&
+          (ch.target === null || isInt(ch.target, 0, 999999999)));
+      const valid = gridOk(data.board, cellOk) && gridOk(data.runes, runeOk) && shapeOk && challengeOk &&
+        isInt(data.seed, 0, 0xffffffff) &&
+        data.bag && Array.isArray(data.bag.queue) && data.bag.queue.length <= 28 &&
+        data.bag.queue.every((t) => PIECE_TYPES.includes(t)) &&
+        isInt(data.bag.refills, 1, 100000) &&
+        isInt(data.drawIndex, 0, 10000000) &&
+        isInt(data.score, 0, 1e12) && isInt(data.lines, 0, 1e7) && isInt(data.level, 1, 1000) &&
+        isInt(data.combo, -1, 1e6) && isInt(data.maxCombo, 0, 1e6) && isInt(data.piecesPlaced, 0, 1e8) &&
+        Number.isFinite(data.elapsedMs) && data.elapsedMs >= 0 &&
+        Number.isFinite(data.fever) && Number.isFinite(data.feverMs) &&
+        (data.holdType === null || PIECE_TYPES.includes(data.holdType)) && runeOk(data.holdRune === undefined ? null : data.holdRune) &&
+        Number.isFinite(data.at) && Date.now() - data.at < 7 * 24 * 3600 * 1000 &&
         !(data.mode === "daily" && data.dailyDate !== dailyKey());
-      if (!valid) {
-        this.clearSave();
-        return false;
-      }
+      if (!valid) return false;
       this.mode = data.mode;
-      safeStorageSet(STORAGE.mode, data.mode);
-      this.challenge = data.challenge && Number.isFinite(data.challenge.seed) ? data.challenge : null;
-      this.dailyDate = data.dailyDate || dailyKey();
+      this.challenge = ch ? { seed: ch.seed, mode: ch.mode, target: ch.target === undefined ? null : ch.target } : null;
+      this.dailyDate = data.mode === "daily" ? data.dailyDate : dailyKey();
       this.loadBest();
       this.resetState("paused");
-      this.seed = data.seed >>> 0;
+      this.seed = data.seed;
       this.bag.restore(this.seed, data.bag.refills, data.bag.queue);
       this.board = data.board;
       this.runes = data.runes;
-      this.current = { type: c.type, matrix: c.matrix, rot: c.rot | 0, x: c.x, y: c.y };
-      this.drawIndex = data.drawIndex | 0;
+      this.current = { type: c.type, matrix: c.matrix, rot: c.rot, x: c.x, y: c.y };
+      if (!this.isValid(this.current.matrix, this.current.x, this.current.y)) return false;
+      safeStorageSet(STORAGE.mode, data.mode);
+      this.lastMoveWasRotation = !!data.lastMoveWasRotation;
+      this.drawIndex = data.drawIndex;
       this.holdType = data.holdType;
       this.holdRune = data.holdRune || null;
       this.canHold = data.canHold !== false;
-      this.fever = Math.max(0, Math.min(100, Number(data.fever) || 0));
-      this.feverMs = Math.max(0, Number(data.feverMs) || 0);
+      this.fever = Math.max(0, Math.min(100, data.fever));
+      this.feverMs = Math.max(0, Math.min(CONFIG.FEVER_MS, data.feverMs));
       this.score = data.score;
-      this.lines = data.lines | 0;
-      this.level = Math.max(1, data.level | 0);
-      this.combo = Number.isInteger(data.combo) ? data.combo : -1;
-      this.maxCombo = data.maxCombo | 0;
+      this.lines = data.lines;
+      this.level = data.level;
+      this.combo = data.combo;
+      this.maxCombo = data.maxCombo;
       this.backToBack = !!data.backToBack;
-      this.piecesPlaced = data.piecesPlaced | 0;
+      this.piecesPlaced = data.piecesPlaced;
       this.elapsedMs = data.elapsedMs;
       this.initialBestScore = Number.isFinite(data.initialBestScore) ? data.initialBestScore : this.bestScore;
       this.isNewRecord = !!data.isNewRecord;
-      if (!this.isValid(this.current.matrix, this.current.x, this.current.y)) {
-        this.clearSave();
-        this.resetState("idle");
-        this.challenge = null;
-        return false;
-      }
       this.updateGroundedState();
       this.resumed = true;
       return true;
@@ -3707,7 +3747,7 @@
 
     const link = readLinkParams();
     if (link) {
-      game.setMode(link.mode);
+      game.setMode(link.mode, false, true);
       if (link.challenge) game.challenge = link.challenge;
     } else {
       game.restoreProgress();
@@ -3719,6 +3759,7 @@
     });
     window.addEventListener("pagehide", saveNow);
     let saveTimer = 0;
+    let savedPieces = game.piecesPlaced;
 
     function shellContentHeight() {
       const shellStyle = getComputedStyle(dom.shell);
@@ -3836,8 +3877,9 @@
       game.update(dt);
       if (game.status === "playing") {
         saveTimer += raw;
-        if (saveTimer >= 2000) {
+        if (saveTimer >= 2000 || (game.piecesPlaced !== savedPieces && game.clearingRows.length === 0 && game.current)) {
           saveTimer = 0;
+          savedPieces = game.piecesPlaced;
           saveNow();
         }
       }
