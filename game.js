@@ -28,7 +28,8 @@
     dailyBest: "blockfall_daily_best_v1",
     music: "blockfall_music_v1",
     theme: "blockfall_theme_v4",
-    controls: "blockfall_controls_v1"
+    controls: "blockfall_controls_v1",
+    save: "blockfall_save_v1"
   };
 
   const PIECE_TYPES = ["I", "O", "T", "S", "Z", "J", "L"];
@@ -661,10 +662,12 @@
     constructor() {
       this.rng = Math.random;
       this.queue = [];
+      this.refills = 0;
       this.refill();
     }
 
     refill() {
+      this.refills += 1;
       const bag = PIECE_TYPES.slice();
       for (let i = bag.length - 1; i > 0; i--) {
         const j = Math.floor(this.rng() * (i + 1));
@@ -692,7 +695,14 @@
     reset(seed) {
       this.rng = mulberry32(seed);
       this.queue = [];
+      this.refills = 0;
       this.refill();
+    }
+
+    restore(seed, refills, queue) {
+      this.reset(seed);
+      while (this.refills < refills) this.refill();
+      this.queue = queue.slice();
     }
   }
 
@@ -871,6 +881,8 @@
         this.emit("challengeExit");
       }
       this.mode = mode;
+      this.clearSave();
+      this.resumed = false;
       safeStorageSet(STORAGE.mode, mode);
       this.dailyDate = dailyKey();
       this.loadBest();
@@ -879,6 +891,8 @@
     }
 
     start() {
+      this.clearSave();
+      this.resumed = false;
       this.dailyDate = dailyKey();
       this.loadBest();
       if (this.challenge) this.seed = this.challenge.seed;
@@ -898,6 +912,7 @@
     }
 
     togglePause() {
+      this.resumed = false;
       if (this.status === "playing") {
         this.status = "paused";
         this.emit("ui");
@@ -907,6 +922,115 @@
       }
     }
 
+    clearSave() {
+      try {
+        window.localStorage.removeItem(STORAGE.save);
+      } catch (_err) {}
+    }
+
+    saveProgress() {
+      if (this.status !== "playing" && this.status !== "paused") return;
+      if (!this.current || this.clearingRows.length > 0) return;
+      const c = this.current;
+      const data = {
+        v: 1,
+        at: Date.now(),
+        mode: this.mode,
+        seed: this.seed,
+        dailyDate: this.dailyDate,
+        challenge: this.challenge,
+        board: this.board,
+        runes: this.runes,
+        bag: { refills: this.bag.refills, queue: this.bag.queue },
+        current: { type: c.type, matrix: c.matrix, rot: c.rot, x: c.x, y: c.y },
+        drawIndex: this.drawIndex,
+        holdType: this.holdType,
+        holdRune: this.holdRune,
+        canHold: this.canHold,
+        fever: this.fever,
+        feverMs: this.feverMs,
+        score: this.score,
+        lines: this.lines,
+        level: this.level,
+        combo: this.combo,
+        maxCombo: this.maxCombo,
+        backToBack: this.backToBack,
+        piecesPlaced: this.piecesPlaced,
+        elapsedMs: Math.round(this.elapsedMs),
+        initialBestScore: this.initialBestScore,
+        isNewRecord: this.isNewRecord
+      };
+      safeStorageSet(STORAGE.save, JSON.stringify(data));
+    }
+
+    restoreProgress() {
+      let data = null;
+      try {
+        data = JSON.parse(safeStorageGet(STORAGE.save, "null"));
+      } catch (_err) {
+        data = null;
+      }
+      if (!data || data.v !== 1 || !MODES.includes(data.mode)) {
+        if (data) this.clearSave();
+        return false;
+      }
+      const rows = this.totalRows;
+      const cellOk = (v) => v === null || PIECE_TYPES.includes(v) || v === "X";
+      const gridOk = (g, ok) => Array.isArray(g) && g.length === rows &&
+        g.every((row) => Array.isArray(row) && row.length === CONFIG.COLS && row.every(ok));
+      const c = data.current;
+      const valid = gridOk(data.board, cellOk) &&
+        gridOk(data.runes, (v) => v === null || typeof v === "string") &&
+        c && PIECE_TYPES.includes(c.type) && Array.isArray(c.matrix) &&
+        Number.isInteger(c.x) && Number.isInteger(c.y) &&
+        data.bag && Array.isArray(data.bag.queue) && data.bag.queue.every((t) => PIECE_TYPES.includes(t)) &&
+        Number.isInteger(data.bag.refills) && data.bag.refills > 0 && data.bag.refills < 100000 &&
+        Number.isFinite(data.score) && Number.isFinite(data.elapsedMs) &&
+        (data.holdType === null || PIECE_TYPES.includes(data.holdType)) &&
+        Date.now() - (data.at || 0) < 7 * 24 * 3600 * 1000 &&
+        !(data.mode === "daily" && data.dailyDate !== dailyKey());
+      if (!valid) {
+        this.clearSave();
+        return false;
+      }
+      this.mode = data.mode;
+      safeStorageSet(STORAGE.mode, data.mode);
+      this.challenge = data.challenge && Number.isFinite(data.challenge.seed) ? data.challenge : null;
+      this.dailyDate = data.dailyDate || dailyKey();
+      this.loadBest();
+      this.resetState("paused");
+      this.seed = data.seed >>> 0;
+      this.bag.restore(this.seed, data.bag.refills, data.bag.queue);
+      this.board = data.board;
+      this.runes = data.runes;
+      this.current = { type: c.type, matrix: c.matrix, rot: c.rot | 0, x: c.x, y: c.y };
+      this.drawIndex = data.drawIndex | 0;
+      this.holdType = data.holdType;
+      this.holdRune = data.holdRune || null;
+      this.canHold = data.canHold !== false;
+      this.fever = Math.max(0, Math.min(100, Number(data.fever) || 0));
+      this.feverMs = Math.max(0, Number(data.feverMs) || 0);
+      this.score = data.score;
+      this.lines = data.lines | 0;
+      this.level = Math.max(1, data.level | 0);
+      this.combo = Number.isInteger(data.combo) ? data.combo : -1;
+      this.maxCombo = data.maxCombo | 0;
+      this.backToBack = !!data.backToBack;
+      this.piecesPlaced = data.piecesPlaced | 0;
+      this.elapsedMs = data.elapsedMs;
+      this.initialBestScore = Number.isFinite(data.initialBestScore) ? data.initialBestScore : this.bestScore;
+      this.isNewRecord = !!data.isNewRecord;
+      if (!this.isValid(this.current.matrix, this.current.x, this.current.y)) {
+        this.clearSave();
+        this.resetState("idle");
+        this.challenge = null;
+        return false;
+      }
+      this.updateGroundedState();
+      this.resumed = true;
+      return true;
+    }
+
     readyToStart() {
       if (this.status === "idle") return true;
       if (this.status !== "gameover" && this.status !== "finished") return false;
@@ -914,6 +1038,7 @@
     }
 
     endGame() {
+      this.clearSave();
       this.endedAt = performance.now();
       this.current = null;
       this.feverMs = 0;
@@ -926,6 +1051,7 @@
     }
 
     finishSprint() {
+      this.clearSave();
       this.endedAt = performance.now();
       this.current = null;
       this.status = "finished";
@@ -3068,6 +3194,14 @@
         dom.overlayMeta.textContent = best;
         dom.overlayMeta.hidden = !best;
         dom.btnStart.textContent = "開始遊戲";
+      } else if (status === "paused" && game.resumed) {
+        dom.overlayTitle.textContent = "上一局還在";
+        dom.overlaySubtitle.textContent = touchQuery.matches ? "剛才關掉的那局幫你留著，點下面的按鈕接著玩。" : "剛才關掉的那局幫你留著，按 P 或下面的按鈕接著玩。";
+        dom.overlayMeta.textContent = game.isScoreMode()
+          ? `分數 ${formatNumber(game.score)} · 消行 ${game.lines} · 等級 ${game.level}`
+          : `已消 ${game.lines} 行 · ${formatTime(game.elapsedMs, 1)}`;
+        dom.overlayMeta.hidden = false;
+        dom.btnStart.textContent = "繼續遊戲";
       } else if (status === "paused") {
         dom.overlayTitle.textContent = "暫停中";
         dom.overlaySubtitle.textContent = touchQuery.matches ? "點下面的按鈕繼續，也可以在上面換模式。" : "按 P 或下面的按鈕繼續，也可以在上面換模式。";
@@ -3575,7 +3709,16 @@
     if (link) {
       game.setMode(link.mode);
       if (link.challenge) game.challenge = link.challenge;
+    } else {
+      game.restoreProgress();
     }
+
+    const saveNow = () => game.saveProgress();
+    document.addEventListener("visibilitychange", () => {
+      if (document.hidden) saveNow();
+    });
+    window.addEventListener("pagehide", saveNow);
+    let saveTimer = 0;
 
     function shellContentHeight() {
       const shellStyle = getComputedStyle(dom.shell);
@@ -3691,6 +3834,13 @@
       input.update(dt);
       game.tickClock(raw);
       game.update(dt);
+      if (game.status === "playing") {
+        saveTimer += raw;
+        if (saveTimer >= 2000) {
+          saveTimer = 0;
+          saveNow();
+        }
+      }
       syncClock();
       syncScoreTween(raw);
       syncDanger();
